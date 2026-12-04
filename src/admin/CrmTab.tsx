@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Search, Phone } from 'lucide-react';
+import { Plus, Search, Phone, MessageCircle } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { Appointment, Tenant } from '../lib/types';
 import { Modal } from './ServicesTab';
 import { fmtDateBR } from '../lib/utils';
+import CustomerWhatsApp from './CustomerWhatsApp';
 
 export default function CrmTab({ tenant }: { tenant: Tenant }) {
   const [customers, setCustomers] = useState<{ id: string; name: string; phone: string | null; notes: string | null }[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [query, setQuery] = useState('');
+  const [view, setView] = useState<'customers' | 'whatsapp'>('customers');
+  const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
@@ -22,6 +26,7 @@ export default function CrmTab({ tenant }: { tenant: Tenant }) {
     ]).then(([c, a]) => {
       setCustomers(c.data ?? []);
       setAppointments(a.data ?? []);
+      setLoadError(c.error || a.error ? 'Não foi possível carregar todos os clientes e agendamentos. Atualize a página e tente novamente.' : '');
       setLoading(false);
     });
   }, [tenant.id]);
@@ -62,6 +67,19 @@ export default function CrmTab({ tenant }: { tenant: Tenant }) {
 
   return (
     <div>
+      <div className="flex gap-2 mb-4 border-b border-slate-200" aria-label="Área de clientes">
+        <button type="button" onClick={() => setView('customers')} className={`px-3 py-2 text-sm font-semibold border-b-2 ${view === 'customers' ? 'border-amber-500 text-slate-900' : 'border-transparent text-slate-500'}`}>
+          Clientes
+        </button>
+        <button type="button" onClick={() => setView('whatsapp')} className={`px-3 py-2 text-sm font-semibold border-b-2 flex items-center gap-1.5 ${view === 'whatsapp' ? 'border-emerald-500 text-emerald-700' : 'border-transparent text-slate-500'}`}>
+          <MessageCircle size={15} /> WhatsApp
+        </button>
+      </div>
+      {loadError && <p role="alert" className="text-sm text-rose-700 bg-rose-50 rounded-lg p-3 mb-4">{loadError}</p>}
+      {view === 'whatsapp' ? (
+        <CustomerWhatsApp tenant={tenant} customers={customers} appointments={appointments} initialCustomerId={selectedCustomerId} loading={loading} />
+      ) : (
+      <>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <h2 className="font-bold">Clientes</h2>
@@ -92,6 +110,7 @@ export default function CrmTab({ tenant }: { tenant: Tenant }) {
               <th className="px-4 py-2.5 font-semibold text-center">Visitas</th>
               <th className="px-4 py-2.5 font-semibold">Última visita</th>
               <th className="px-4 py-2.5 font-semibold text-right">Total gasto</th>
+              <th className="px-4 py-2.5 font-semibold">Mensagem</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -117,6 +136,11 @@ export default function CrmTab({ tenant }: { tenant: Tenant }) {
                 </td>
                 <td className="px-4 py-2.5 text-slate-500">{c.last ? fmtDateBR(c.last) : '—'}</td>
                 <td className="px-4 py-2.5 text-right font-semibold">{(c.totalSpent / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
+                <td className="px-4 py-2.5">
+                  <button type="button" onClick={() => { setSelectedCustomerId(c.id); setView('whatsapp'); }} className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 flex items-center gap-1">
+                    <MessageCircle size={14} /> WhatsApp
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -136,6 +160,8 @@ export default function CrmTab({ tenant }: { tenant: Tenant }) {
             </button>
           </div>
         </Modal>
+      )}
+      </>
       )}
     </div>
   );
