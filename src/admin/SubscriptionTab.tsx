@@ -1,19 +1,10 @@
-import { useState } from 'react';
-import { Check, Copy, CreditCard, ExternalLink, Loader2, QrCode, RefreshCw, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { CreditCard, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import { SUPABASE_URL, supabase } from '../lib/supabase';
 import { fmtMoney } from '../lib/utils';
 import { SUB_STATUS_META, effectiveSubStatus, type Subscription } from '../lib/types';
 
-type PixData = { qr_code: string | null; qr_code_base64: string | null; amount: number };
-
-export type PlanKey = 'permanente';
-
-// Licença permanente: pagamento único, sem mensalidade.
-export const PLANS: Record<PlanKey, { label: string; totalCents: number; note: string }> = {
-  permanente: { label: 'Permanente', totalCents: 4990, note: 'pagamento único · sem mensalidade' },
-};
-
-const AGENDA_PRICE_CENTS = 4990;
+const MONTHLY_PRICE_CENTS = 4990;
 
 function daysLeft(iso: string | null): number | null {
   if (!iso) return null;
@@ -37,24 +28,25 @@ export function isPanelBlocked(sub: Subscription | null): boolean {
   return !['trialing', 'active'].includes(effectiveSubStatus(sub));
 }
 
-export default function SubscriptionTab({
-  sub,
-  onRefresh,
-  blocking = false,
-}: {
+export default function SubscriptionTab({ sub, onRefresh, blocking = false }: {
   sub: Subscription | null;
   onRefresh: () => void;
   blocking?: boolean;
 }) {
   const [loading, setLoading] = useState(false);
-  const [pixLoading, setPixLoading] = useState(false);
-  const [pix, setPix] = useState<PixData | null>(null);
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [refund, setRefund] = useState<{ eligible: boolean; deadline: string | null; requested_at: string | null; confirmed_at: string | null } | null>(null);
+  const refreshRefund = useCallback(async () => {
+    const { data, error: refundError } = await supabase.rpc('subscription_refund_status');
+    if (!refundError) setRefund(data?.[0] ?? null);
+  }, []);
+  useEffect(() => { void refreshRefund(); }, [refreshRefund, sub?.updated_at]);
   const status = sub ? effectiveSubStatus(sub) : 'trialing';
   const meta = SUB_STATUS_META[status];
   const left = daysLeft(sub?.trial_ends_at ?? null);
-  const permanente = sub?.status === 'active' && sub?.plan === 'permanente';
+  const permanent = sub?.status === 'active' && sub?.plan === 'permanente';
+  const activeSubscription = status === 'active' && !!sub?.provider_sub_id;
 
   async function subscribe() {
     setLoading(true);
@@ -63,53 +55,47 @@ export default function SubscriptionTab({
       const { data: session } = await supabase.auth.getSession();
       const token = session.session?.access_token;
       if (!token) throw new Error('Sessão expirada — faça login novamente.');
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/create-pix-payment`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'checkout' }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.init_point) throw new Error(json.error ?? 'Falha ao abrir o checkout.');
-      window.open(json.init_point as string, '_blank', 'noopener');
-      setTimeout(onRefresh, 60_000);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Erro inesperado.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function payPix() {
-    setPixLoading(true);
-    setError(null);
-    try {
-      const { data: session } = await supabase.auth.getSession();
-      const token = session.session?.access_token;
-      if (!token) throw new Error('Sessão expirada — faça login novamente.');
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/create-pix-payment`, {
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/create-preapproval`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: '{}',
       });
       const json = await res.json();
-      if (!res.ok || (!json.qr_code && !json.qr_code_base64)) throw new Error(json.error ?? 'Falha ao gerar o Pix.');
-      setPix({ qr_code: json.qr_code, qr_code_base64: json.qr_code_base64, amount: json.amount });
-      setCopied(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Erro inesperado.');
-    } finally {
-      setPixLoading(false);
+      if (!res.ok || !json.init_point) throw new Error(json.error ?? 'Falha ao abrir a assinatura.');
+      const checkout = new URL(json.init_point);
+      if (checkout.protocol !== 'https:' || !/(^|\.)mercadopago\.com(\.br)?$/.test(checkout.hostname)) throw new Error('O endereço de pagamento não é válido.');
+      window.location.assign(checkout.toString());
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Erro inesperado.');
+      setLoading(false);
     }
   }
 
-  async function copyPix() {
-    if (!pix?.qr_code) return;
+  async function manageSubscription(action: 'cancel' | 'refund') {
+    const prompt = action === 'cancel'
+      ? 'Cancelar a renovação? O acesso continuará até o fim do período pago. Este cancelamento não solicita reembolso.'
+      : 'Solicitar o reembolso integral do primeiro pagamento? O pedido será analisado manualmente. A renovação será cancelada e o acesso encerrado após a confirmação do reembolso.';
+    if (!window.confirm(prompt)) return;
+    setLoading(true);
+    setError(null);
+    setMessage(null);
     try {
-      await navigator.clipboard.writeText(pix.qr_code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    } catch {
-      // clipboard indisponível
+      const { data: session } = await supabase.auth.getSession();
+      const token = session.session?.access_token;
+      if (!token) throw new Error('Sessão expirada — faça login novamente.');
+      const endpoint = action === 'cancel' ? 'cancel-subscription' : 'refund-subscription';
+      const response = await fetch(`${SUPABASE_URL}/functions/v1/${endpoint}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? 'Não foi possível concluir a solicitação.');
+      setMessage(action === 'cancel' ? 'Renovação cancelada. Seu acesso continua até o fim do período pago.' : result.status === 'confirmed' ? 'Reembolso confirmado pelo Mercado Pago. O acesso foi encerrado.' : 'Pedido registrado e em análise. O reembolso ainda não foi concluído.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Erro inesperado.');
+    } finally {
+      onRefresh();
+      await refreshRefund();
+      setLoading(false);
     }
   }
 
@@ -117,137 +103,69 @@ export default function SubscriptionTab({
     <div className={blocking ? 'max-w-md mx-auto mt-10' : 'max-w-lg'}>
       {blocking && (
         <div className="card p-6 text-center mb-4">
-          <p className="text-3xl mb-2">🔒</p>
-          <h1 className="text-lg font-bold">Seu período de teste terminou</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Adquira a licença permanente para continuar usando o painel. Sua página de agendamento continua no ar para os clientes.
-          </p>
+          <h1 className="text-lg font-bold">Sua assinatura precisa de atenção</h1>
+          <p className="text-sm text-slate-500 mt-1">Assine ou regularize seu pagamento para continuar usando o painel. Sua página de agendamento continua no ar.</p>
         </div>
       )}
-
       <div className="card p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-bold flex items-center gap-2">
-            <CreditCard size={17} className="text-slate-400" /> Assinatura
-          </h2>
+          <h2 className="font-bold flex items-center gap-2"><CreditCard size={17} className="text-slate-400" /> Assinatura</h2>
           {sub && <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${meta.cls}`}>{meta.label}</span>}
         </div>
-
-        {status === 'trialing' && left !== null && left <= 2 && (
-          <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
-            ⚠️ Seu teste grátis termina em {left} {left === 1 ? 'dia' : 'dias'}. Adquira a licença para continuar.
-          </p>
+        {status === 'trialing' && left !== null && (
+          <p className="text-xs text-sky-700 bg-sky-50 border border-sky-100 rounded-lg px-3 py-2">Teste grátis: {left} {left === 1 ? 'dia restante' : 'dias restantes'}.</p>
         )}
-
-        <div className="space-y-2">
-          <p className="text-xs font-semibold text-slate-500">Seu plano</p>
-          <div className="w-full rounded-xl border border-amber-400 bg-amber-50/60 ring-1 ring-amber-300 p-3.5">
-            <p className="text-sm font-bold flex items-center gap-2">
-              Licença Permanente — Agenda
-              {permanente && (
-                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-                  adquirida
-                </span>
-              )}
-            </p>
-            <p className="text-[11px] text-slate-500">
-              {fmtMoney(PLANS.permanente.totalCents)} pagamento único · sem mensalidade · acesso vitalício
-            </p>
+        <div className="rounded-xl border border-amber-400 bg-amber-50/60 p-3.5">
+          <p className="text-sm font-bold">{permanent ? 'Licença Permanente — Agenda' : 'Plano Mensal — Agenda'}</p>
+          <p className="text-xs text-slate-600 mt-1">{permanent ? 'Licença permanente ativa, sem cobranças futuras.' : `${fmtMoney(MONTHLY_PRICE_CENTS)} por mês · cobrança recorrente pelo Mercado Pago`}</p>
+        </div>
+        {!permanent && (
+          <div className="text-xs text-slate-500 space-y-1">
+            <p>A assinatura é gerenciada no Mercado Pago. O acesso será liberado após a confirmação do pagamento.</p>
+            <p>Você pode cancelar a renovação a qualquer momento e usar a agenda até o fim do período pago. Em até 7 dias após o primeiro pagamento, você pode solicitar o reembolso integral para análise manual; após confirmado, o acesso é encerrado. O prazo para receber o valor depende do meio de pagamento.</p>
           </div>
-        </div>
-
-        {permanente && (
-          <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
-            Licença permanente ativa — acesso vitalício, sem cobranças futuras.
-          </p>
         )}
-        {sub?.status === 'trialing' && (
+        {sub?.cancellation_confirmed_at && (
           <p className="text-xs text-sky-700 bg-sky-50 border border-sky-100 rounded-lg px-3 py-2">
-            Teste grátis: {left !== null ? `${left} ${left === 1 ? 'dia restante' : 'dias restantes'}` : 'ativo'}.
+            Renovação cancelada.{sub.current_period_end && status === 'active' ? ` Acesso disponível até ${new Date(sub.current_period_end).toLocaleDateString('pt-BR')}.` : ' Não haverá nova cobrança.'}
           </p>
         )}
+        {sub?.cancellation_requested_at && !sub.cancellation_confirmed_at && (
+          <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">Cancelamento em verificação. Tente novamente para confirmar.</p>
+        )}
+        {refund?.requested_at && !refund.confirmed_at && (
+          <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">Pedido de reembolso em análise. A devolução ainda não foi confirmada. Você pode acompanhar a confirmação abaixo.</p>
+        )}
+        {refund?.confirmed_at && <p className="text-xs text-emerald-700">Reembolso confirmado. O acesso desta assinatura foi encerrado.</p>}
+        {refund?.eligible && refund.deadline && <p className="text-xs text-slate-600">Reembolso do primeiro pagamento disponível até {new Date(refund.deadline).toLocaleString('pt-BR')}.</p>}
         {(status === 'past_due' || status === 'suspended') && (
-          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
-            Pagamento pendente. Conclua a compra da licença ou atualize o pagamento no Mercado Pago para reativar.
-          </p>
+          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">Pagamento pendente. Regularize a assinatura no Mercado Pago.</p>
         )}
-
-        <div className="space-y-2">
-          {!permanente && (
-            <>
-              <button onClick={payPix} disabled={pixLoading} className="btn-accent w-full py-3 flex items-center justify-center gap-2">
-                {pixLoading ? <Loader2 size={16} className="animate-spin" /> : <QrCode size={16} />}
-                Comprar licença permanente com Pix — {fmtMoney(AGENDA_PRICE_CENTS)}
-              </button>
-              <button onClick={subscribe} disabled={loading} className="btn-ghost w-full py-3 flex items-center justify-center gap-2">
-                {loading ? <Loader2 size={16} className="animate-spin" /> : <CreditCard size={16} />}
-                Pagar com cartão, débito ou boleto
-              </button>
-              <p className="text-[11px] text-center text-slate-400">
-                Pagamento único de R$ 49,90 — depois disso você nunca mais paga pela agenda.
-              </p>
-            </>
-          )}
-        </div>
-        {status === 'active' && sub?.provider_sub_id && (
-          <a
-            href="https://www.mercadopago.com.br/subscriptions"
-            target="_blank"
-            rel="noreferrer"
-            className="btn-ghost w-full py-2.5 text-sm flex items-center justify-center gap-2"
-          >
-            <ExternalLink size={14} /> Gerenciar no Mercado Pago
+        {!permanent && !activeSubscription && !(refund?.requested_at && !refund.confirmed_at) && (
+          <button type="button" onClick={subscribe} disabled={loading} className="btn-accent w-full py-3 flex items-center justify-center gap-2">
+            {loading ? <Loader2 size={16} className="animate-spin" /> : <CreditCard size={16} />}
+            Assinar por {fmtMoney(MONTHLY_PRICE_CENTS)} por mês
+          </button>
+        )}
+        {sub?.plan === 'monthly' && sub.provider_sub_id && !sub.provider_sub_id.startsWith('creating:') && !sub.cancellation_confirmed_at && (
+          <button type="button" onClick={() => void manageSubscription('cancel')} disabled={loading} className="btn-ghost w-full py-2.5 text-sm">Cancelar renovação</button>
+        )}
+        {(refund?.eligible || (refund?.requested_at && !refund.confirmed_at)) && (
+          <button type="button" onClick={() => void manageSubscription('refund')} disabled={loading} className="w-full py-2.5 text-sm text-rose-700 border border-rose-200 rounded-xl hover:bg-rose-50 disabled:opacity-50">
+            {refund.requested_at ? 'Verificar pedido de reembolso' : 'Solicitar reembolso do primeiro pagamento'}
+          </button>
+        )}
+        {sub?.provider_sub_id && !sub.provider_sub_id.startsWith('creating:') && (
+          <a href="https://www.mercadopago.com.br/subscriptions" target="_blank" rel="noreferrer" className="btn-ghost w-full py-2.5 text-sm flex items-center justify-center gap-2">
+            <ExternalLink size={14} /> Gerenciar assinatura no Mercado Pago
           </a>
         )}
-
-        <button onClick={onRefresh} className="w-full text-xs text-slate-400 hover:text-slate-600 flex items-center justify-center gap-1.5">
+        <button type="button" onClick={onRefresh} className="w-full text-xs text-slate-400 hover:text-slate-600 flex items-center justify-center gap-1.5">
           <RefreshCw size={12} /> Já paguei — atualizar status
         </button>
-        {error && <p className="text-xs text-rose-600">{error}</p>}
+        {message && <p role="status" className="text-xs text-emerald-700">{message}</p>}
+        {error && <p role="alert" className="text-xs text-rose-600">{error}</p>}
       </div>
-
-      {pix && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setPix(null)}>
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full space-y-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold flex items-center gap-2">
-                <QrCode size={17} /> Pix — {fmtMoney(pix.amount)}
-              </h3>
-              <button onClick={() => setPix(null)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
-            {pix.qr_code_base64 && (
-              <img
-                src={`data:image/png;base64,${pix.qr_code_base64}`}
-                alt="QR Code Pix"
-                className="w-56 h-56 mx-auto rounded-lg border border-slate-200"
-              />
-            )}
-            {pix.qr_code && (
-              <>
-                <textarea
-                  readOnly
-                  value={pix.qr_code}
-                  rows={4}
-                  className="w-full text-[10px] font-mono bg-slate-50 border border-slate-200 rounded-lg p-2 break-all resize-none"
-                />
-                <button onClick={copyPix} className="btn-ghost w-full py-2.5 text-sm flex items-center justify-center gap-2">
-                  {copied ? <Check size={14} /> : <Copy size={14} />}
-                  {copied ? 'Código copiado!' : 'Copiar código Pix (copia e cola)'}
-                </button>
-              </>
-            )}
-            <p className="text-xs text-slate-500 text-center">
-              Pague com o app do seu banco. O acesso é liberado em até 1 minuto após o pagamento — clique em
-              "Já paguei" para atualizar.
-            </p>
-            <button onClick={onRefresh} className="btn-accent w-full py-2.5 text-sm flex items-center justify-center gap-2">
-              <RefreshCw size={14} /> Já paguei — atualizar status
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

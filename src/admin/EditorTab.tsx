@@ -196,7 +196,7 @@ export default function EditorTab({ tenant }: { tenant: Tenant | null }) {
         <p className="font-medium text-slate-800">Como funciona</p>
         <ul className="mt-2 list-disc space-y-1 pl-5">
           <li>O editor é alugado por {fmtMoney(EDITOR_PRICE_CENTS)} por mês (30 dias), sem fidelidade.</li>
-          <li>A agenda tem licença permanente: paga uma vez só e nunca mais mensalidade.</li>
+          <li>A agenda tem assinatura mensal de R$ 49,90, contratada separadamente na aba Assinatura.</li>
           <li>O pagamento libera o acesso em até 1 minuto — clique em "Já paguei" na aba Assinatura ou recarregue.</li>
         </ul>
       </div>

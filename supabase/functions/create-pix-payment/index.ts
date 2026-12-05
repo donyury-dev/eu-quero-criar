@@ -57,6 +57,7 @@ Deno.serve(async (req) => {
       // corpo vazio → pix da agenda
     }
     const isEditor = product === 'editor';
+    if (!isEditor) throw new Error('A agenda agora usa assinatura mensal. Acesse a aba Assinatura para contratar.');
     const priceCents = isEditor ? 2990 : 4990;
     const externalRef = isEditor ? `${tenantId}|editor` : tenantId;
     const itemTitle = isEditor

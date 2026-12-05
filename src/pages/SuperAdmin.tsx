@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
+import RefundAdminTab from './RefundAdminTab';
 import { fmtMoney, todayStr } from '../lib/utils';
 import { displayLogin, toAuthEmail } from '../lib/auth';
 import {
@@ -59,8 +60,21 @@ const TICKET_STATUS: Record<SupportTicket['status'], { label: string; cls: strin
 
 export default function SuperAdmin() {
   const { user, profile, loading, signOut } = useAuth();
-  const [tab, setTab] = useState<'clients' | 'access' | 'finance' | 'support'>('clients');
+  const [tab, setTab] = useState<'clients' | 'access' | 'finance' | 'refunds' | 'support'>('clients');
+  const [pendingRefunds, setPendingRefunds] = useState(0);
   const isSuper = profile?.role === 'superadmin';
+
+  useEffect(() => {
+    if (!isSuper) return;
+    let active = true;
+    const refresh = async () => {
+      const { data, error } = await supabase.rpc('list_manual_subscription_refunds');
+      if (active && !error) setPendingRefunds((data ?? []).filter((item: { confirmed_at: string | null }) => !item.confirmed_at).length);
+    };
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 60_000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [isSuper, tab]);
 
   if (loading)
     return (
@@ -104,12 +118,13 @@ export default function SuperAdmin() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6">
-        <div className="flex gap-2 mb-5">
+        <div className="flex flex-wrap gap-2 mb-5">
           {(
             [
               { key: 'clients', label: 'Clientes', icon: Users },
               { key: 'access', label: 'Acessos', icon: KeyRound },
               { key: 'finance', label: 'Financeiro', icon: Wallet },
+              { key: 'refunds', label: 'Reembolsos', icon: RefreshCw },
               { key: 'support', label: 'Suporte', icon: LifeBuoy },
             ] as const
           ).map(({ key, label, icon: Icon }) => (
@@ -121,6 +136,7 @@ export default function SuperAdmin() {
               }`}
             >
               <Icon size={15} /> {label}
+              {key === 'refunds' && pendingRefunds > 0 && <span className="rounded-full bg-rose-600 text-white px-1.5 text-xs" aria-label={`${pendingRefunds} pedidos em análise`}>{pendingRefunds}</span>}
             </button>
           ))}
         </div>
@@ -128,6 +144,7 @@ export default function SuperAdmin() {
         {tab === 'clients' && <ClientsTab />}
         {tab === 'access' && <AccessTab />}
         {tab === 'finance' && <FinanceTab />}
+        {tab === 'refunds' && <RefundAdminTab />}
         {tab === 'support' && <SupportAdminTab />}
       </main>
     </div>
@@ -261,7 +278,7 @@ function ClientsTab() {
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     {CATEGORY_LABELS[row.tenant.category] ?? row.tenant.category} · /{row.tenant.slug}
                     {row.tenant.city ? ` · ${row.tenant.city}` : ''} · {row.appts} agendamentos no mês
-                    {row.sub ? ` · ${fmtMoney(row.sub.price_cents)} (licença)` : ''}
+                    {row.sub ? ` · ${fmtMoney(row.sub.price_cents)} (${row.sub.plan === 'monthly' ? 'mensal' : 'licença'})` : ''}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
@@ -591,7 +608,7 @@ function FinanceTab() {
     load();
   }, [load]);
 
-  const paying = rows.filter((r) => r.sub?.status === 'active');
+  const paying = rows.filter((r) => r.sub?.plan === 'monthly' && rowStatus(r) === 'active');
   const trialing = rows.filter((r) => rowStatus(r) === 'trialing');
   const overdue = rows.filter((r) => ['past_due', 'suspended'].includes(rowStatus(r)));
   const mrr = paying.reduce((sum, r) => sum + (r.sub?.price_cents ?? 0), 0);
@@ -600,11 +617,11 @@ function FinanceTab() {
     <div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
         <div className="card p-4">
-          <p className="text-[11px] text-slate-400">Receita com licenças</p>
+          <p className="text-[11px] text-slate-400">Receita mensal prevista</p>
           <p className="text-2xl font-bold text-emerald-600">{fmtMoney(mrr)}</p>
         </div>
         <div className="card p-4">
-          <p className="text-[11px] text-slate-400">Licenças ativas</p>
+          <p className="text-[11px] text-slate-400">Assinaturas ativas</p>
           <p className="text-2xl font-bold">{paying.length}</p>
         </div>
         <div className="card p-4">
@@ -623,7 +640,7 @@ function FinanceTab() {
         </div>
       ) : paying.length === 0 ? (
         <div className="card p-8 text-center text-sm text-slate-500">
-          Nenhuma licença vendida ainda. Quando um cliente comprar a licença permanente pelo Mercado Pago, a receita aparece aqui.
+          Nenhuma assinatura mensal ativa ainda. As assinaturas confirmadas aparecem aqui.
         </div>
       ) : (
         <div className="card overflow-hidden">
@@ -632,7 +649,7 @@ function FinanceTab() {
               <tr className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-400">
                 <th className="px-4 py-2.5 font-semibold">Estabelecimento</th>
                 <th className="px-4 py-2.5 font-semibold">Plano</th>
-                <th className="px-4 py-2.5 font-semibold text-right">Licença</th>
+                <th className="px-4 py-2.5 font-semibold text-right">Valor mensal</th>
               </tr>
             </thead>
             <tbody>

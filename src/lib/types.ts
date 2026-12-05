@@ -26,6 +26,8 @@ export type Subscription = {
   status: 'trialing' | 'active' | 'past_due' | 'suspended' | 'cancelled';
   trial_ends_at: string | null;
   current_period_end: string | null;
+  cancellation_requested_at: string | null;
+  cancellation_confirmed_at: string | null;
   updated_at: string;
 };
 
@@ -86,6 +88,7 @@ export type ClubVisit = {
 export function effectiveSubStatus(s: Subscription): Subscription['status'] {
   if (s.status === 'trialing' && s.trial_ends_at && new Date(s.trial_ends_at) < new Date()) return 'past_due';
   if (s.status === 'active' && s.current_period_end && new Date(s.current_period_end) < new Date()) return 'past_due';
+  if (s.status === 'cancelled' && s.plan === 'monthly' && s.cancellation_confirmed_at && s.current_period_end && new Date(s.current_period_end) > new Date()) return 'active';
   return s.status;
 }
 
